@@ -155,17 +155,19 @@ def log_validation(
 
     if args.validation_images is None:
         images = []
-        for _ in range(args.num_validation_images):
-            with torch.amp.autocast(accelerator.device.type):
-                image = pipeline(**pipeline_args, generator=generator).images[0]
-                images.append(image)
+        with torch.no_grad():
+            for _ in range(args.num_validation_images):
+                with torch.amp.autocast(accelerator.device.type):
+                    image = pipeline(**pipeline_args, generator=generator).images[0]
+                    images.append(image)
     else:
         images = []
-        for image in args.validation_images:
-            image = Image.open(image)
-            with torch.amp.autocast(accelerator.device.type):
-                image = pipeline(**pipeline_args, image=image, generator=generator).images[0]
-            images.append(image)
+        with torch.no_grad():
+            for image in args.validation_images:
+                image = Image.open(image)
+                with torch.amp.autocast(accelerator.device.type):
+                    image = pipeline(**pipeline_args, image=image, generator=generator).images[0]
+                images.append(image)
 
     for tracker in accelerator.trackers:
         phase_name = "test" if is_final_validation else "validation"
@@ -1397,6 +1399,16 @@ def main(args):
                     epoch,
                     torch_dtype=weight_dtype,
                 )
+
+                # `log_validation` casts the pipeline (and with it the still-shared `unet`) to
+                # `weight_dtype`, clobbering the fp32 LoRA params set earlier and breaking the
+                # next fp16 backward with "Attempting to unscale FP16 gradients". Re-upcast so
+                # training can resume.
+                if args.mixed_precision == "fp16":
+                    models = [unet]
+                    if args.train_text_encoder:
+                        models.append(text_encoder)
+                    cast_training_params(models, dtype=torch.float32)
 
     # Save the lora layers
     accelerator.wait_for_everyone()
